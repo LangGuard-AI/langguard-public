@@ -337,7 +337,9 @@ An InvokeModel body with a string `anthropic_version` goes to LangGuard as diale
 | InvokeModel, Cohere Command R (`message`, `chat_history`, `preamble`) | `system`, `user` and `assistant` messages. |
 | InvokeModel, `prompt` (Meta Llama, Mistral, Cohere Command, DeepSeek) | One `user` message with the prompt. |
 
-Image, document and video bytes are replaced with a short text, and `truncated` is `true`. An S3 location is kept. A body of another shape, or with a content block or a role that the function does not know, is blocked with the "not supported" text, and the function does not call LangGuard, because LangGuard would not see all of the content. A blocked call keeps the Amazon Bedrock error format (HTTP 451, `AccessDeniedException`). The log line has `sentAs: "openai_chat"`.
+Image, document and video bytes are replaced with a short text, and `truncated` is `true`. An S3 location is kept. A blocked call keeps the Amazon Bedrock error format (HTTP 451, `AccessDeniedException`). The log line has `sentAs: "openai_chat"`.
+
+A body of another shape, or with a content block or a role that the function does not know, goes to LangGuard as raw JSON: one `user` message whose text is the whole request body (`JSON.stringify`). Examples are embedding bodies (`texts`), image generation bodies (`taskType`), and a Converse content block that AWS adds later. Thus LangGuard sees each character of the request, also the field names and the JSON syntax, and the policy result decides as for each other call. The log line then also has `rawFallback` with the reason, for example `body shape of this model is not known`. Binary data stays in the raw JSON, because no general rule tells base64 data from text that the model reads. A large image can thus make the call larger than the LangGuard limit, and the call is then blocked with the "too large" text. Policies that match words can also match field names or base64 data in the raw JSON.
 
 ### Inference gateway mode
 
