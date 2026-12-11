@@ -261,8 +261,8 @@ export function classifyHttp(http, inferenceGateway) {
   if (dialect === 'bedrock_invoke' || dialect === 'bedrock_converse') {
     // A model that is not an Anthropic model: LangGuard gets the call in the OpenAI chat format.
     const converted = toOpenAIChat(dialect, model, stream, body);
-    if ('reason' in converted) return { kind: 'block', log, format: dialect, cause: 'unsupported', reason: converted.reason };
     log.sentAs = 'openai_chat';
+    if (converted.rawFallback) log.rawFallback = converted.rawFallback;
     return {
       kind: 'evaluate',
       log,

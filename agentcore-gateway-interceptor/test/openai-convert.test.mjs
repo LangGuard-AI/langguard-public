@@ -161,8 +161,11 @@ describe('toOpenAIChat', () => {
     ['a message role that is not known', { messages: [{ role: 'system', content: [{ text: PROMPT }] }] }],
     ['no messages', { prompt: PROMPT }],
   ]) {
-    it(`does not convert a Converse body with ${name}`, () => {
-      assert.ok('reason' in toOpenAIChat('bedrock_converse', 'm', false, body));
+    it(`sends a Converse body with ${name} as raw JSON`, () => {
+      const result = toOpenAIChat('bedrock_converse', 'm', true, body);
+      assert.equal(typeof result.rawFallback, 'string');
+      assert.equal(result.truncated, false);
+      assert.deepEqual(result.body, { model: 'm', stream: true, messages: [{ role: 'user', content: JSON.stringify(body) }] });
     });
   }
 });
