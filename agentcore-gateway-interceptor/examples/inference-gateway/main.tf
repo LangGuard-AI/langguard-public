@@ -151,6 +151,16 @@ resource "aws_bedrockagentcore_gateway" "this" {
   depends_on = [aws_iam_role_policy.gateway]
 }
 
+# IAM is eventually consistent. The target lists the Amazon Bedrock models as the gateway role when AWS creates it, and
+# 20 seconds after a new role a test got AccessDenied for bedrock:ListFoundationModels. The target waits for the policy.
+resource "time_sleep" "gateway_policy" {
+  create_duration = var.iam_propagation_wait
+
+  triggers = {
+    policy = aws_iam_role_policy.gateway.policy
+  }
+}
+
 resource "aws_bedrockagentcore_gateway_target" "bedrock" {
   name               = "bedrock"
   gateway_identifier = aws_bedrockagentcore_gateway.this.gateway_id
@@ -170,5 +180,5 @@ resource "aws_bedrockagentcore_gateway_target" "bedrock" {
     gateway_iam_role {}
   }
 
-  depends_on = [aws_iam_role_policy.gateway]
+  depends_on = [time_sleep.gateway_policy]
 }
