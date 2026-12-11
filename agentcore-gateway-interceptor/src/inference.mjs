@@ -1,12 +1,16 @@
+import { BINARY_PLACEHOLDER, toOpenAIChat } from './openai-convert.mjs';
+
 export const INVOKE_MODEL_METHOD = 'interceptor/invoke_model';
 const INFERENCE_PREFIX = 'inference';
 const MAX_LOGGED_MODEL = 256;
 const CONTROL_CHARS = /\p{Cc}/gu;
 
 /**
- * @typedef {'bedrock_invoke' | 'anthropic_messages' | 'openai_chat'} Dialect
- * @typedef {{ dialect: Dialect, model: string, stream: boolean, body: Record<string, unknown> }} ModelRequest
- * @typedef {{ phase: 'request' | 'response', route: string, dialect?: Dialect, model?: string }} RouteLog
+ * @typedef {'bedrock_invoke' | 'bedrock_converse' | 'anthropic_messages' | 'openai_chat'} Dialect
+ * `dialect` is what LangGuard gets. `format` is the error format of the client API. `truncated` is true when the
+ * conversion to the OpenAI chat format replaced binary data.
+ * @typedef {{ dialect: Dialect, format: Dialect, model: string, stream: boolean, body: Record<string, unknown>, truncated?: boolean }} ModelRequest
+ * @typedef {{ phase: 'request' | 'response', route: string, dialect?: Dialect, sentAs?: Dialect, model?: string }} RouteLog
  * @typedef {(
  *   | { kind: 'pass', log: RouteLog, reason: string }
  *   | { kind: 'block', log: RouteLog, format: Dialect, cause: 'unsupported' | 'invalid', reason: string }
@@ -31,6 +35,8 @@ const ANY_SEGMENTS = Symbol('any segments');
 const ROUTES = [
   { route: 'invoke', method: 'POST', path: ['model', MODEL, 'invoke'], action: { kind: 'evaluate', dialect: 'bedrock_invoke', stream: false } },
   { route: 'invoke_stream', method: 'POST', path: ['model', MODEL, 'invoke-with-response-stream'], action: { kind: 'evaluate', dialect: 'bedrock_invoke', stream: true } },
+  { route: 'converse', method: 'POST', path: ['model', MODEL, 'converse'], action: { kind: 'evaluate', dialect: 'bedrock_converse', stream: false } },
+  { route: 'converse_stream', method: 'POST', path: ['model', MODEL, 'converse-stream'], action: { kind: 'evaluate', dialect: 'bedrock_converse', stream: true } },
   { route: 'count_tokens', method: 'POST', path: ['model', MODEL, 'count-tokens'], action: { kind: 'pass', reason: 'no model invocation' } },
   { route: 'messages', method: 'POST', path: ['v1', 'messages'], action: { kind: 'evaluate', dialect: 'anthropic_messages', stream: 'body' } },
   { route: 'chat_completions', method: 'POST', path: ['v1', 'chat', 'completions'], action: { kind: 'evaluate', dialect: 'openai_chat', stream: 'body' } },
@@ -42,6 +48,7 @@ const ROUTES = [
 
 const ERROR_FORMATS = {
   bedrock_invoke: { statusCode: 451, headers: { 'x-amzn-ErrorType': 'AccessDeniedException' }, body: (message) => ({ message }) },
+  bedrock_converse: { statusCode: 451, headers: { 'x-amzn-ErrorType': 'AccessDeniedException' }, body: (message) => ({ message }) },
   anthropic_messages: { statusCode: 403, body: (message) => ({ type: 'error', error: { type: 'permission_error', message } }) },
   openai_chat: { statusCode: 403, body: (message) => ({ error: { message, type: 'permission_denied' } }) },
 };
@@ -244,14 +251,27 @@ export function classifyHttp(http, inferenceGateway) {
   if (typeof model !== 'string' || model === '') {
     return { kind: 'block', log, format: dialect, cause: 'invalid', reason: 'request names no model' };
   }
-  if (dialect === 'bedrock_invoke' && typeof body.anthropic_version !== 'string') {
-    return { kind: 'block', log, format: dialect, cause: 'unsupported', reason: 'body has no anthropic_version' };
-  }
   const stream = action.stream === 'body' ? body.stream === true : action.stream;
-  return { kind: 'evaluate', log, request: { dialect, model, stream, body } };
+  if (dialect === 'bedrock_invoke' && 'anthropic_version' in body) {
+    if (typeof body.anthropic_version !== 'string') {
+      return { kind: 'block', log, format: dialect, cause: 'invalid', reason: 'anthropic_version is not a string' };
+    }
+    return { kind: 'evaluate', log, request: { dialect, format: dialect, model, stream, body } };
+  }
+  if (dialect === 'bedrock_invoke' || dialect === 'bedrock_converse') {
+    // A model that is not an Anthropic model: LangGuard gets the call in the OpenAI chat format.
+    const converted = toOpenAIChat(dialect, model, stream, body);
+    if ('reason' in converted) return { kind: 'block', log, format: dialect, cause: 'unsupported', reason: converted.reason };
+    log.sentAs = 'openai_chat';
+    return {
+      kind: 'evaluate',
+      log,
+      request: { dialect: 'openai_chat', format: dialect, model, stream, body: converted.body, truncated: converted.truncated },
+    };
+  }
+  return { kind: 'evaluate', log, request: { dialect, format: dialect, model, stream, body } };
 }
 
-const BINARY_PLACEHOLDER = '[binary content removed by LangGuard]';
 
 function withoutBinaryData(block) {
   if (!isObject(block)) return block;
@@ -279,11 +299,11 @@ function messageWithoutBinaryData(message) {
  * @param {ModelRequest} request
  * @param {{ config: object, context?: object }} caller
  */
-export function invokeModelParams({ dialect, model, stream, body }, { config, context }) {
+export function invokeModelParams({ dialect, model, stream, body, truncated: converted = false }, { config, context }) {
   const messages = Array.isArray(body.messages) ? body.messages.map(messageWithoutBinaryData) : undefined;
-  const truncated = messages !== undefined && messages.some((m, i) => m !== body.messages[i]);
+  const stripped = messages !== undefined && messages.some((m, i) => m !== body.messages[i]);
   return {
-    payload: { dialect, model, stream, body: truncated ? { ...body, messages } : body, truncated },
+    payload: { dialect, model, stream, body: stripped ? { ...body, messages } : body, truncated: converted || stripped },
     config,
     ...(context !== undefined ? { context } : {}),
   };

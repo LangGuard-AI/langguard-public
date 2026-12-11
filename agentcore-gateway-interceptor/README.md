@@ -272,8 +272,10 @@ A pass needs a path in normal form, because a pass must not depend on how the ga
 
 | Method and path | Action |
 | --- | --- |
-| `POST /model/{model}/invoke` | LangGuard check. Dialect `bedrock_invoke`, `stream` is `false`. |
-| `POST /model/{model}/invoke-with-response-stream` | LangGuard check. Dialect `bedrock_invoke`, `stream` is `true`. |
+| `POST /model/{model}/invoke` | LangGuard check. Dialect `bedrock_invoke` for an Anthropic body, otherwise the OpenAI chat format. `stream` is `false`. |
+| `POST /model/{model}/invoke-with-response-stream` | LangGuard check. Dialect `bedrock_invoke` for an Anthropic body, otherwise the OpenAI chat format. `stream` is `true`. |
+| `POST /model/{model}/converse` | LangGuard check in the OpenAI chat format (see "Models that are not Anthropic models"). `stream` is `false`. |
+| `POST /model/{model}/converse-stream` | LangGuard check in the OpenAI chat format. `stream` is `true`. |
 | `POST /model/{model}/count-tokens` | Pass. No model runs. |
 | `POST /v1/messages` | LangGuard check. Dialect `anthropic_messages`. `model` and `stream` come from the body. |
 | `POST /v1/chat/completions` | LangGuard check. Dialect `openai_chat`. `model` and `stream` come from the body. |
@@ -285,9 +287,24 @@ A pass needs a path in normal form, because a pass must not depend on how the ga
 
 The function sends `interceptor/invoke_model` to the same LangGuard endpoint and with the same API key as a tool call. The params have `payload` (`dialect`, `model`, `stream`, the request `body`, and `truncated`), `config.langguard`, and `context`, with the same sources as a tool call (see "What LangGuard receives"). For a SigV4-signed call, the STS key map gives the user, as for a `tools/call`.
 
+### Models that are not Anthropic models
+
+An InvokeModel body with a string `anthropic_version` goes to LangGuard as dialect `bedrock_invoke`, unchanged. Each Converse call, and each other InvokeModel body, goes to LangGuard as dialect `openai_chat`, with a body that has `model`, `stream`, `messages` and, when the request has tools, `tools`. The function reads these shapes:
+
+| Request | Messages |
+| --- | --- |
+| Converse and ConverseStream, any model | `system` becomes a `system` message. Text, image, document, video, guard content, tool use (`tool_calls`) and tool result (a `tool` message) blocks are converted. `toolConfig.tools` becomes `tools`. |
+| InvokeModel, Amazon Nova (`messages` with Converse content blocks) | As for Converse. |
+| InvokeModel, OpenAI chat `messages` (Mistral chat, AI21 Jamba, DeepSeek, OpenAI models) | Unchanged. |
+| InvokeModel, Amazon Titan (`inputText`) | One `user` message. |
+| InvokeModel, Cohere Command R (`message`, `chat_history`, `preamble`) | `system`, `user` and `assistant` messages. |
+| InvokeModel, `prompt` (Meta Llama, Mistral, Cohere Command, DeepSeek) | One `user` message with the prompt. |
+
+Image, document and video bytes are replaced with a short text, and `truncated` is `true`. An S3 location is kept. A body of another shape, or with a content block or a role that the function does not know, is blocked with the "not supported" text, and the function does not call LangGuard, because LangGuard would not see all of the content. A blocked call keeps the Amazon Bedrock error format (HTTP 451, `AccessDeniedException`). The log line has `sentAs: "openai_chat"`.
+
 ### Inference gateway mode
 
-The function can serve an MCP gateway, a gateway with HTTP targets and an inference gateway at the same time. Then a path in normal form without `/inference` that no row agrees with passes, because it can be a path of an HTTP target. A path of an HTTP target that is not in normal form, for example `/api//orders`, is blocked. If the inference gateway gives the event path without `/inference`, a call to an inference API that LangGuard cannot check then passes: `POST /model/{model}/converse`, `/converse-stream`, `/async-invoke`, `/invoke-with-bidirectional-stream` and `POST /v1/responses`.
+The function can serve an MCP gateway, a gateway with HTTP targets and an inference gateway at the same time. Then a path in normal form without `/inference` that no row agrees with passes, because it can be a path of an HTTP target. A path of an HTTP target that is not in normal form, for example `/api//orders`, is blocked. If the inference gateway gives the event path without `/inference`, a call to an inference API that LangGuard cannot check then passes: `POST /model/{model}/async-invoke`, `/invoke-with-bidirectional-stream` and `POST /v1/responses`.
 
 Set `LANGGUARD_GATEWAY_KIND` to `inference` on a function that serves only inference gateways. The function then reads each path as a path under `/inference`. Each `http` REQUEST event that no LangGuard check row and no pass row agrees with is blocked with the "not supported" text, with or without `/inference`. Do not set it on a function that also serves HTTP targets: it blocks their calls. The `examples/inference-gateway` template and the test rig make a function of their own for the inference gateway and set `gateway_kind = "inference"` in the `terraform` module.
 
@@ -315,7 +332,7 @@ A blocked call to a path that is not supported uses the Amazon Bedrock format un
 | Not supported | `Blocked by LangGuard: LangGuard cannot check calls to this inference API, so this call is not allowed.` |
 | Too large | `Blocked by LangGuard: the model request is too large for the policy check, so it is not allowed.` |
 
-The rules for each LangGuard result are the same as for a tool call (see "Behavior"). Thus in Shadow mode LangGuard does not block a model call for a policy result, an escalation, or an unreachable policy engine. When LangGuard cannot be reached, the model call is blocked. A `bedrock_invoke` body without a string `anthropic_version` is not an Anthropic model call, so the function blocks it with the "not supported" text and does not call LangGuard. A JSON-RPC error `-32602` from LangGuard blocks the call with the "not valid" text. A body that is not a JSON object, a body with a key two times in one object, at any depth (LangGuard and Amazon Bedrock can read different values), or a call that names no model, is blocked with the "not valid" text, and the function does not call LangGuard.
+The rules for each LangGuard result are the same as for a tool call (see "Behavior"). Thus in Shadow mode LangGuard does not block a model call for a policy result, an escalation, or an unreachable policy engine. When LangGuard cannot be reached, the model call is blocked. A `bedrock_invoke` body with an `anthropic_version` that is not a string is blocked with the "not valid" text. A JSON-RPC error `-32602` from LangGuard blocks the call with the "not valid" text. A body that is not a JSON object, a body with a key two times in one object, at any depth (LangGuard and Amazon Bedrock can read different values), or a call that names no model, is blocked with the "not valid" text, and the function does not call LangGuard.
 
 ### Size and binary content
 
@@ -328,7 +345,7 @@ For a model call, the log line also has `route` (the row name: `invoke`, `invoke
 ### Not verified on a real gateway
 
 - The function has not run on a real inference gateway. The automated tests use synthetic events in the documented `http` payload form.
-- That the REQUEST event has the path with `/inference`, for example `/inference/model/<model>/invoke`. The AWS documentation shows the client paths with `/inference` and the event path of an HTTP target as the client path. The function checks a model call with or without `/inference` in the event path. If the event path does not have `/inference` and `LANGGUARD_GATEWAY_KIND` is not set, each call that is not a LangGuard check row passes, for example `POST /model/{model}/converse`, `/converse-stream`, `/async-invoke`, `/invoke-with-bidirectional-stream` and `POST /v1/responses`. Set `LANGGUARD_GATEWAY_KIND` to `inference` on a function that serves an inference gateway.
+- That the REQUEST event has the path with `/inference`, for example `/inference/model/<model>/invoke`. The AWS documentation shows the client paths with `/inference` and the event path of an HTTP target as the client path. The function checks a model call with or without `/inference` in the event path. If the event path does not have `/inference` and `LANGGUARD_GATEWAY_KIND` is not set, each call that is not a LangGuard check row passes, for example `POST /model/{model}/async-invoke`, `/invoke-with-bidirectional-stream` and `POST /v1/responses`. Set `LANGGUARD_GATEWAY_KIND` to `inference` on a function that serves an inference gateway.
 - How the gateway routes a path that is not normal, for example `//inference`, `/Model/` or `%6Dodel`, and if the event path is the path before or after the gateway made it normal. The function makes each path normal before it uses the route table, so these spellings get the LangGuard check when a check row agrees. A pass needs a path in normal form, so a spelling that could agree with a pass row and reach a model is blocked. The tests do not show that the gateway and Amazon Bedrock read the path in the same way.
 - That an application inference profile ARN in the path reaches the event with a literal `/` or with `%2F`. The function accepts both.
 - That Amazon Bedrock rejects a body with a key two times in one object, or which value it uses. The function blocks such a body.

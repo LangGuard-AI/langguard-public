@@ -129,7 +129,7 @@ describe('inference route table', () => {
 
   const unsupported = [
     ['POST /v1/responses', '/inference/v1/responses', 'openai_chat'],
-    ['POST /model/{model}/converse', `/inference/model/${encodedModel}/converse`, 'bedrock_invoke'],
+    ['POST /model/{model}/async-invoke', `/inference/model/${encodedModel}/async-invoke`, 'bedrock_invoke'],
     ['POST /v1/messages/count_tokens', '/inference/v1/messages/count_tokens', 'anthropic_messages'],
   ];
 
@@ -512,18 +512,22 @@ describe('error texts', () => {
   const UNSUPPORTED = 'Blocked by LangGuard: LangGuard cannot check calls to this inference API, so this call is not allowed.';
   const invoke = `/inference/model/${encodedModel}/invoke`;
 
-  for (const [name, body] of [
-    ['no anthropic_version', { inputText: PROMPT, textGenerationConfig: { maxTokenCount: 10 } }],
-    ['a number anthropic_version', { ...BEDROCK_BODY, anthropic_version: 20230531 }],
-  ]) {
-    it(`a bedrock_invoke body with ${name} is blocked with the "not supported" text and no LangGuard call`, async () => {
-      const { handler, calls, logged } = setup();
-      const response = blockResponse(await handler(httpEvent({ path: invoke, body })));
-      assert.equal(calls.length, 0);
-      assert.deepEqual(response.body, { message: UNSUPPORTED });
-      assert.equal(logged().reason, 'body has no anthropic_version');
-    });
-  }
+  it('a bedrock_invoke body with a number anthropic_version is blocked with the "not valid" text and no LangGuard call', async () => {
+    const { handler, calls, logged } = setup();
+    const response = blockResponse(await handler(httpEvent({ path: invoke, body: { ...BEDROCK_BODY, anthropic_version: 20230531 } })));
+    assert.equal(calls.length, 0);
+    assert.deepEqual(response.body, { message: NOT_VALID });
+    assert.equal(logged().reason, 'anthropic_version is not a string');
+  });
+
+  it('a bedrock_invoke body of a shape that is not known is blocked with the "not supported" text and no LangGuard call', async () => {
+    const { handler, calls, logged } = setup();
+    const response = blockResponse(await handler(httpEvent({ path: invoke, body: { texts: [PROMPT] } })));
+    assert.equal(calls.length, 0);
+    assert.equal(response.statusCode, BLOCK_STATUS.bedrock_invoke);
+    assert.deepEqual(response.body, { message: UNSUPPORTED });
+    assert.equal(logged().reason, 'body shape of this model is not known');
+  });
 
   it('a JSON-RPC -32602 from LangGuard is blocked with the "not valid" text', async () => {
     const { handler, logged } = setup({ respond: () => json({ jsonrpc: '2.0', id: 'x', error: { code: -32602, message: 'Invalid params' } }) });
