@@ -526,10 +526,10 @@ async function decideHttp(deps, kind, http, entry, key) {
   if (decision.kind === 'allow') return HTTP_PASS;
   if (decision.kind === 'block') {
     entry.reason = 'policy';
-    return httpBlock(request.dialect, `Blocked by LangGuard: ${decision.message}`);
+    return httpBlock(request.format, `Blocked by LangGuard: ${decision.message}`);
   }
   entry.reason = decision.reason;
-  return httpBlock(request.dialect, MODEL_BLOCK_TEXT[decision.cause]);
+  return httpBlock(request.format, MODEL_BLOCK_TEXT[decision.cause]);
 }
 
 /** @param {Deps} deps */
