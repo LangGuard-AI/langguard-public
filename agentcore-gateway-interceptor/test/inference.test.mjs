@@ -520,13 +520,21 @@ describe('error texts', () => {
     assert.equal(logged().reason, 'anthropic_version is not a string');
   });
 
-  it('a bedrock_invoke body of a shape that is not known is blocked with the "not supported" text and no LangGuard call', async () => {
+  it('a bedrock_invoke body of a shape that is not known goes to LangGuard as raw JSON', async () => {
     const { handler, calls, logged } = setup();
+    const body = { texts: [PROMPT], input_type: 'search_document' };
+    assert.deepEqual(await handler(httpEvent({ path: invoke, body })), PASS);
+    assert.equal(calls.length, 1);
+    const { payload } = calls[0].body.params;
+    assert.equal(payload.dialect, 'openai_chat');
+    assert.deepEqual(payload.body.messages, [{ role: 'user', content: JSON.stringify(body) }]);
+    assert.equal(logged().rawFallback, 'body shape of this model is not known');
+  });
+
+  it('LangGuard blocks a raw JSON fallback call in the Amazon Bedrock format', async () => {
+    const { handler } = setup({ respond: () => json({ jsonrpc: '2.0', id: 'x', result: { valid: false, severity: 'block', message: 'no' } }) });
     const response = blockResponse(await handler(httpEvent({ path: invoke, body: { texts: [PROMPT] } })));
-    assert.equal(calls.length, 0);
     assert.equal(response.statusCode, BLOCK_STATUS.bedrock_invoke);
-    assert.deepEqual(response.body, { message: UNSUPPORTED });
-    assert.equal(logged().reason, 'body shape of this model is not known');
   });
 
   it('a JSON-RPC -32602 from LangGuard is blocked with the "not valid" text', async () => {

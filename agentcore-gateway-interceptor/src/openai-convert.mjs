@@ -1,8 +1,8 @@
 /**
  * Converts Amazon Bedrock request bodies that are not Anthropic bodies into the OpenAI chat format, so LangGuard can
  * check a call to any Amazon Bedrock model. The Converse API is the same for each model. InvokeModel bodies differ by
- * model provider, so the function reads the shape of the body. A body or a content block that it does not know is not
- * converted: the caller blocks the call, because LangGuard would not see all of its content.
+ * model provider, so the function reads the shape of the body. A body, a content block or a role that it does not know
+ * goes to LangGuard as raw JSON in one user message, so LangGuard sees each character of the request.
  */
 
 export const BINARY_PLACEHOLDER = '[binary content removed by LangGuard]';
@@ -180,7 +180,7 @@ function fromInvoke(body, state) {
  * @param {string} model
  * @param {boolean} stream
  * @param {Record<string, unknown>} body
- * @returns {{ body: Record<string, unknown>, truncated: boolean } | { reason: string }}
+ * @returns {{ body: Record<string, unknown>, truncated: boolean, rawFallback?: string }}
  */
 export function toOpenAIChat(dialect, model, stream, body) {
   const state = { truncated: false };
@@ -188,7 +188,8 @@ export function toOpenAIChat(dialect, model, stream, body) {
     const converted = dialect === 'bedrock_converse' ? fromConverse(body, state) : fromInvoke(body, state);
     return { body: { model, stream, ...converted }, truncated: state.truncated };
   } catch (error) {
-    if (error instanceof Unsupported) return { reason: error.message };
-    throw error;
+    if (!(error instanceof Unsupported)) throw error;
+    // Binary data stays in the raw JSON: no generic test tells base64 data from text that the model reads.
+    return { body: { model, stream, messages: [{ role: 'user', content: JSON.stringify(body) }] }, truncated: false, rawFallback: error.message };
   }
 }

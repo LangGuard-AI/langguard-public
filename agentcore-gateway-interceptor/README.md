@@ -10,6 +10,43 @@ The REQUEST interceptor sends the tool name and arguments to LangGuard. The RESP
 
 The function uses Node.js 22 and has no npm dependencies. It reads the API key with the AWS SDK that the Lambda runtime includes.
 
+## Deploy in one step
+
+`deploy.sh` asks for the values it needs and deploys everything. It runs in [AWS CloudShell](https://console.aws.amazon.com/cloudshell/), which has the AWS CLI and is already signed in, so you do not need Git, Terraform or other tools on your computer. It also runs in a shell with the AWS CLI v2, curl, unzip and python3.
+
+1. In the AWS console, open CloudShell in the Region of your gateway.
+2. Download and unpack this repository:
+
+   ```sh
+   curl -fsSL -o langguard-public.zip https://github.com/LangGuard-AI/langguard-public/archive/refs/heads/main.zip
+   unzip -q langguard-public.zip
+   cd langguard-public-main/agentcore-gateway-interceptor
+   ```
+
+3. Run the script:
+
+   ```sh
+   ./deploy.sh
+   ```
+
+The script asks for the Region, a name for the resources (it must start with `langguard-`), the LangGuard URL, the LangGuard API key (Ingest scope, not shown while you type), and the ID of an existing gateway. Press Enter at the gateway ID to create a new gateway with an Amazon Bedrock inference target.
+
+The script then:
+
+- Stores the API key in Secrets Manager as `<name>-langguard-api-key`. It writes the key to a file that only you can read and deletes the file after the upload, so the key is not on a command line.
+- Gets Terraform into `.bin/` when the shell has no Terraform 1.5 or later. It checks the SHA-256 sum of the download.
+- New gateway: applies `examples/inference-gateway`. The template waits 60 seconds after it writes the gateway role policy, because IAM changes take time to apply and the target lists the Amazon Bedrock models as that role. If the target still fails with an IAM error, the script waits `IAM_WAIT_SECONDS` (default 60) and tries again, 3 times at most.
+- Existing gateway: applies `terraform` for the function and gives the gateway role permission to call it. Then it adds the function to the gateway with `update-gateway`, and keeps the other gateway settings. On an MCP gateway, the function is the REQUEST and the RESPONSE interceptor. On a gateway without a protocol type (an inference gateway), it is the REQUEST interceptor only, with `gateway_kind = "inference"`. The script stops when the gateway already has an interceptor.
+- Prints a test call and the Claude Code settings, and can send the test call. The test call uses the Converse API with `amazon.nova-2-lite-v1:0` (set `TEST_MODEL` for another model), so it needs no Anthropic model access.
+
+Keep the directory: it holds the Terraform state and `.deploy-settings`. CloudShell keeps your home directory between sessions. To remove everything, run `./destroy.sh` in the same directory. On an existing gateway, it removes the interceptor from the gateway and deletes the function. The gateway stays.
+
+### Permissions to deploy
+
+You do not need to be an administrator. `iam/deployer-policy.json` has the permissions that `deploy.sh` and `destroy.sh` use: roles, the function, the secret and the gateway, each limited to names that start with `langguard-` where AWS allows it, and `bedrock-agentcore:InvokeGateway` for the test call. Ask an administrator to attach it to your user or role. For an existing gateway whose role name does not start with `langguard-`, also add `iam:PassRole` on that role (`update-gateway` passes the role again). The STS key map (`sts_key_map_enabled`) and a VPC (`subnet_ids`) need more permissions (DynamoDB, EventBridge, EC2), which the policy does not have. The policy is made from the resources of the templates. It is not yet tested with a user who has only this policy.
+
+You do not need Amazon Bedrock permissions: the gateway calls Amazon Bedrock with its own role. Amazon Bedrock serverless models are on by default. Anthropic models need a one-time use case form in the Amazon Bedrock console before the first call. Claude Code runs only on Anthropic models, so a test with Claude Code needs that form. The Nova test call does not.
+
 ## Before you start
 
 You need:
@@ -300,7 +337,9 @@ An InvokeModel body with a string `anthropic_version` goes to LangGuard as diale
 | InvokeModel, Cohere Command R (`message`, `chat_history`, `preamble`) | `system`, `user` and `assistant` messages. |
 | InvokeModel, `prompt` (Meta Llama, Mistral, Cohere Command, DeepSeek) | One `user` message with the prompt. |
 
-Image, document and video bytes are replaced with a short text, and `truncated` is `true`. An S3 location is kept. A body of another shape, or with a content block or a role that the function does not know, is blocked with the "not supported" text, and the function does not call LangGuard, because LangGuard would not see all of the content. A blocked call keeps the Amazon Bedrock error format (HTTP 451, `AccessDeniedException`). The log line has `sentAs: "openai_chat"`.
+Image, document and video bytes are replaced with a short text, and `truncated` is `true`. An S3 location is kept. A blocked call keeps the Amazon Bedrock error format (HTTP 451, `AccessDeniedException`). The log line has `sentAs: "openai_chat"`.
+
+A body of another shape, or with a content block or a role that the function does not know, goes to LangGuard as raw JSON: one `user` message whose text is the whole request body (`JSON.stringify`). Examples are embedding bodies (`texts`), image generation bodies (`taskType`), and a Converse content block that AWS adds later. Thus LangGuard sees each character of the request, also the field names and the JSON syntax, and the policy result decides as for each other call. The log line then also has `rawFallback` with the reason, for example `body shape of this model is not known`. Binary data stays in the raw JSON, because no general rule tells base64 data from text that the model reads. A large image can thus make the call larger than the LangGuard limit, and the call is then blocked with the "too large" text. Policies that match words can also match field names or base64 data in the raw JSON.
 
 ### Inference gateway mode
 

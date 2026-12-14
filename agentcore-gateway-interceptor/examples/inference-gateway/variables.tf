@@ -96,3 +96,9 @@ variable "security_group_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "iam_propagation_wait" {
+  description = "Time to wait after the gateway role policy changes and before the target is created, because IAM changes take time to apply. A Terraform duration, for example 60s."
+  type        = string
+  default     = "60s"
+}
