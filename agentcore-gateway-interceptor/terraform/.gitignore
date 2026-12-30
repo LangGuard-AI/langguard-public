@@ -1,7 +1,0 @@
-.terraform/
-.build/
-*.tfstate
-*.tfstate.*
-*.tfvars
-*.tfvars.json
-*.tfplan
